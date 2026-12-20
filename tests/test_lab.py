@@ -478,6 +478,37 @@ class LabTests(unittest.TestCase):
         window = report.filter_records(rows, since=since, until=until)
         self.assertEqual([r['session_id'] for r in window], ['bbb222'])
 
+    def test_report_notes_undated_events_a_time_filter_has_to_skip(self):
+        rows = [
+            {'timestamp_utc': '2026-10-03T10:00:00+00:00', 'session_id': 'aaa111', 'client_ip': '127.0.0.1',
+             'event': 'connection', 'username': '', 'command_name': ''},
+            {'timestamp_utc': 'not a time', 'session_id': 'ccc333', 'client_ip': '127.0.0.1',
+             'event': 'connection', 'username': '', 'command_name': ''},
+        ]
+        since = report.parse_since('2026-10-03')
+        self.assertEqual(report.undated_events(rows, since=since), 1)
+        self.assertEqual(report.undated_events(rows), 0)  # nothing is dropped without a time filter
+        kept = report.filter_records(rows, since=since)
+        html = report.render_report(kept, 0, since=since, undated=report.undated_events(rows, since=since))
+        self.assertIn('1 event(s) are not shown because their timestamp could not be read', html)
+        self.assertNotIn('ccc333', html)
+        # Without the count the report would present the filtered totals as complete.
+        self.assertNotIn('could not be read', report.render_report(kept, 0, since=since))
+
+    def test_report_cli_notes_undated_events_under_a_time_filter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            out = Path(folder) / 'report.html'
+            log.write_text(
+                json.dumps({'timestamp_utc': '2026-10-03T10:00:00+00:00', 'event': 'connection',
+                            'session_id': 'kept-session', 'client_ip': '127.0.0.1'}) + '\n'
+                + json.dumps({'timestamp_utc': 'garbled', 'event': 'connection',
+                              'session_id': 'undated-session', 'client_ip': '127.0.0.1'}) + '\n')
+            with redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(report.main(['--log', str(log), '--output', str(out), '--since', '2026-10-03']), 0)
+            self.assertIn('1 undated event', text.getvalue())
+            self.assertIn('1 event(s) are not shown', out.read_text())
+
     def test_report_cli_filters_and_rejects_bad_since(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / 'events.jsonl'
