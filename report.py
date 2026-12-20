@@ -69,6 +69,21 @@ def filter_records(records, since=None, session=None, until=None):
     return kept
 
 
+def undated_events(records, since=None, until=None):
+    """Count events a time filter has to leave out because their timestamp cannot be read.
+
+    Without a time filter nothing is dropped, so nothing needs explaining."""
+    if since is None and until is None:
+        return 0
+    count = 0
+    for row in records:
+        try:
+            datetime.fromisoformat(row['timestamp_utc'])
+        except ValueError:
+            count += 1
+    return count
+
+
 TERMINAL_EVENTS = ('idle_timeout', 'input_limit', 'session_limit', 'session_error', 'disconnect')
 
 
@@ -117,7 +132,7 @@ def format_duration(first, last):
     except ValueError:
         return ''
 
-def render_report(records, skipped=0, since=None, until=None, session=None):
+def render_report(records, skipped=0, since=None, until=None, session=None, undated=0):
     counts = Counter(row['event'] for row in records)
     ips = Counter(row['client_ip'] for row in records if row['event'] == 'connection')
     attempted = [row.get('username', '') for row in records if row['event'] == 'password_auth']
@@ -149,6 +164,9 @@ def render_report(records, skipped=0, since=None, until=None, session=None):
     if session:
         filters.append(f'session starts with &quot;{esc(session)}&quot;')
     filters_html = f'<p>Showing only events {"; ".join(filters)}.</p>' if filters else ''
+    # A filtered report must not hide the rows it had to skip, or its counts read as complete.
+    if undated:
+        filters_html += f'<p>{undated} event(s) are not shown because their timestamp could not be read.</p>'
     # Say how much history the capped timeline leaves out instead of implying 100 rows is everything.
     latest_heading = ('Latest events' if len(records) <= 100
                       else f'Latest events (showing 100 of {len(records)})')
@@ -176,17 +194,19 @@ def main(argv=None):
         if since is not None and until is not None and since > until:
             raise ValueError('--since must not be after --until')
         records, skipped = read_events(args.log)
+        undated = undated_events(records, since, until)
         records = filter_records(records, since, args.session, until)
         # Do not overwrite the input log with report HTML.
         if args.output.resolve() == args.log.resolve():
             raise ValueError('output must differ from input log')
         fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as output:
-            output.write(render_report(records, skipped, since, until, args.session))
+            output.write(render_report(records, skipped, since, until, args.session, undated))
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot build report: {exc}\n')
     rotated = len(rotated_paths(args.log))
     print(f'Report saved to {args.output}; {len(records)} events, {skipped} malformed lines skipped'
+          + (f' ({undated} undated event(s) left out by the time filter)' if undated else '')
           + (f' (includes {rotated} rotated log file(s))' if rotated else '') + '. Keep it private.')
     return 0
 
