@@ -273,6 +273,31 @@ class LabTests(unittest.TestCase):
             self.assertEqual([row['session_id'] for row in records], ['oldest1', 'middle2', 'newest3'])
             self.assertEqual(skipped, 1)
 
+    def test_report_reads_rotated_logs_when_the_current_log_is_absent(self):
+        # A manual rotation (mv events.jsonl events.jsonl.1) leaves no current log until new
+        # traffic arrives; the history in the rotated file must still be reportable.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            out = Path(folder) / 'report.html'
+            (Path(folder) / 'events.jsonl.1').write_text(json.dumps(
+                {'timestamp_utc': '2026-10-02T00:00:00+00:00', 'event': 'connection',
+                 'session_id': 'rotated-session', 'client_ip': '127.0.0.1'}) + '\n')
+            with redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(report.main(['--log', str(log), '--output', str(out)]), 0)
+            self.assertIn('rotated-session', out.read_text())
+            self.assertIn('1 rotated log file', text.getvalue())
+
+    def test_report_says_when_there_is_no_log_to_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            out = Path(folder) / 'report.html'
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                report.main(['--log', str(log), '--output', str(out)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn('no log to read', stderr.getvalue())
+            self.assertFalse(out.exists())
+
     def test_report_combined_size_limit_counts_rotated_files(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'events.jsonl'
