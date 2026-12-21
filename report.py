@@ -20,9 +20,16 @@ def rotated_paths(path):
 
 
 def read_events(path):
-    """Read the log and any rotated siblings, oldest file first. Combined limits apply."""
-    sources = rotated_paths(path) + [Path(path)]
-    if sum(source.stat().st_size for source in sources if source.exists()) > MAX_LOG_BYTES:
+    """Read the log and any rotated siblings, oldest file first. Combined limits apply.
+
+    Rotated siblings still count when the current log is missing, which is what a
+    manual rotation (mv events.jsonl events.jsonl.1) or a deleted live log leaves
+    behind. At least one file has to be there."""
+    path = Path(path)
+    sources = [source for source in rotated_paths(path) + [path] if source.exists()]
+    if not sources:
+        raise ValueError(f'no log to read at {path} and no rotated siblings beside it')
+    if sum(source.stat().st_size for source in sources) > MAX_LOG_BYTES:
         raise ValueError('logs exceed 5 MB in total; use --since/--until for a smaller window')
     records, skipped = [], 0
     for source in sources:
