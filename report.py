@@ -43,16 +43,37 @@ def read_events(path):
                         raise ValueError('invalid event')
                     # Only allow known fields; never display password or command arguments.
                     fields = ('timestamp_utc', 'session_id', 'client_ip', 'event', 'username', 'command_name')
-                    records.append({key: str(record.get(key, ''))[:256] for key in fields})
+                    row = {key: str(record.get(key, ''))[:256] for key in fields}
+                    # One canonical form keeps string ordering (first/last, duration) correct.
+                    row['timestamp_utc'] = normalize_stamp(row['timestamp_utc'])
+                    records.append(row)
                 except (ValueError, TypeError):
                     skipped += 1
     return records, skipped
 
 
+def parse_stamp(text):
+    """Parse a log timestamp or CLI value. A missing offset and the RFC 3339 "Z" both mean UTC.
+
+    datetime.fromisoformat on Python 3.10 rejects "Z", which is the most common way an
+    exported UTC timestamp is written, so it is translated before parsing."""
+    value = datetime.fromisoformat(text.strip().replace('Z', '+00:00'))
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def normalize_stamp(text):
+    """Canonical UTC ISO form, so rows written as "Z" and "+00:00" sort and filter alike.
+
+    Text that cannot be parsed is returned unchanged; a time filter counts those rows."""
+    try:
+        return parse_stamp(text).astimezone(timezone.utc).isoformat()
+    except (AttributeError, TypeError, ValueError):
+        return text
+
+
 def parse_since(text):
     """Parse an ISO date or datetime (UTC assumed when no offset is given)."""
-    value = datetime.fromisoformat(text)
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return parse_stamp(text)
 
 
 def filter_records(records, since=None, session=None, until=None):
@@ -63,8 +84,8 @@ def filter_records(records, since=None, session=None, until=None):
             continue
         if since is not None or until is not None:
             try:
-                stamp = datetime.fromisoformat(row['timestamp_utc'])
-            except ValueError:
+                stamp = parse_stamp(row['timestamp_utc'])
+            except (AttributeError, TypeError, ValueError):
                 continue  # an unreadable time cannot be shown to match a time filter
             if stamp.tzinfo is None:
                 stamp = stamp.replace(tzinfo=timezone.utc)
@@ -85,8 +106,8 @@ def undated_events(records, since=None, until=None):
     count = 0
     for row in records:
         try:
-            datetime.fromisoformat(row['timestamp_utc'])
-        except ValueError:
+            parse_stamp(row['timestamp_utc'])
+        except (AttributeError, TypeError, ValueError):
             count += 1
     return count
 

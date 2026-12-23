@@ -520,6 +520,36 @@ class LabTests(unittest.TestCase):
         # Without the count the report would present the filtered totals as complete.
         self.assertNotIn('could not be read', report.render_report(kept, 0, since=since))
 
+    def test_z_suffixed_timestamps_are_read_and_filtered(self):
+        # "Z" is how most exports write UTC, and Python 3.10's fromisoformat rejects it.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            log.write_text(json.dumps(
+                {'timestamp_utc': '2026-12-19T10:00:00Z', 'event': 'connection',
+                 'session_id': 'zed1', 'client_ip': '127.0.0.1'}) + '\n')
+            records, skipped = report.read_events(log)
+            self.assertEqual(records[0]['timestamp_utc'], '2026-12-19T10:00:00+00:00')
+            since = report.parse_since('2026-12-19')
+            self.assertEqual([row['session_id'] for row in report.filter_records(records, since=since)], ['zed1'])
+            self.assertEqual(report.undated_events(records, since=since), 0)
+            self.assertEqual(report.parse_since('2026-12-19T00:00:00Z').tzinfo, timezone.utc)
+
+    def test_mixed_offset_rows_keep_a_positive_duration(self):
+        # One session logged in two offset forms used to sort by string and give a negative
+        # duration (or a zero one), because the "Z" row was dropped as unreadable.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            log.write_text(
+                json.dumps({'timestamp_utc': '2026-12-19T10:00:00+05:30', 'event': 'connection',
+                            'session_id': 'mix1', 'client_ip': '127.0.0.1'}) + '\n'
+                + json.dumps({'timestamp_utc': '2026-12-19T05:00:00Z', 'event': 'command',
+                              'session_id': 'mix1', 'client_ip': '127.0.0.1', 'command_name': 'pwd'}) + '\n')
+            records, _ = report.read_events(log)
+            rows, _ = report.summarize_sessions(records)
+            self.assertEqual(rows[0]['first'], '2026-12-19T04:30:00+00:00')
+            self.assertEqual(rows[0]['last'], '2026-12-19T05:00:00+00:00')
+            self.assertEqual(report.format_duration(rows[0]['first'], rows[0]['last']), '1800s')
+
     def test_report_cli_notes_undated_events_under_a_time_filter(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / 'events.jsonl'
