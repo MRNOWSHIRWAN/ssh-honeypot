@@ -273,6 +273,29 @@ class LabTests(unittest.TestCase):
             self.assertEqual([row['session_id'] for row in records], ['oldest1', 'middle2', 'newest3'])
             self.assertEqual(skipped, 1)
 
+    def test_report_names_the_log_files_it_was_built_from(self):
+        # The saved report outlives the terminal message, so it has to carry its own provenance.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            out = Path(folder) / 'report.html'
+            log.write_text(json.dumps(
+                {'timestamp_utc': '2026-12-19T10:00:00+00:00', 'event': 'connection',
+                 'session_id': 'only1', 'client_ip': '127.0.0.1'}) + '\n')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(report.main(['--log', str(log), '--output', str(out)]), 0)
+            self.assertIn(f'Built from {log}.', out.read_text())
+            self.assertNotIn('rotated log file', out.read_text())
+            (Path(folder) / 'events.jsonl.1').write_text(json.dumps(
+                {'timestamp_utc': '2026-12-18T10:00:00+00:00', 'event': 'connection',
+                 'session_id': 'older1', 'client_ip': '127.0.0.1'}) + '\n')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(report.main(['--log', str(log), '--output', str(out)]), 0)
+            self.assertIn(f'Built from {log} and 1 rotated log file(s).', out.read_text())
+            # A path is page text, so it is escaped like any other.
+            escaped = report.render_report([], 0, source='<script>alert(1)</script>')
+            self.assertIn('Built from &lt;script&gt;alert(1)&lt;/script&gt;.', escaped)
+            self.assertNotIn('<script>alert(1)', escaped)
+
     def test_report_reads_rotated_logs_when_the_current_log_is_absent(self):
         # A manual rotation (mv events.jsonl events.jsonl.1) leaves no current log until new
         # traffic arrives; the history in the rotated file must still be reportable.
