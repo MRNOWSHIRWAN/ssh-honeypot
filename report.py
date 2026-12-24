@@ -160,7 +160,7 @@ def format_duration(first, last):
     except ValueError:
         return ''
 
-def render_report(records, skipped=0, since=None, until=None, session=None, undated=0):
+def render_report(records, skipped=0, since=None, until=None, session=None, undated=0, source=None):
     counts = Counter(row['event'] for row in records)
     ips = Counter(row['client_ip'] for row in records if row['event'] == 'connection')
     attempted = [row.get('username', '') for row in records if row['event'] == 'password_auth']
@@ -195,6 +195,8 @@ def render_report(records, skipped=0, since=None, until=None, session=None, unda
     # A filtered report must not hide the rows it had to skip, or its counts read as complete.
     if undated:
         filters_html += f'<p>{undated} event(s) are not shown because their timestamp could not be read.</p>'
+    # Name the files behind the numbers: the saved report outlives the terminal message that said so.
+    provenance = f'Built from {esc(source)}. ' if source else ''
     # Say how much history the capped timeline leaves out instead of implying 100 rows is everything.
     latest_heading = ('Latest events' if len(records) <= 100
                       else f'Latest events (showing 100 of {len(records)})')
@@ -205,7 +207,7 @@ body{margin:0;background:#101827;color:#e5edf7;font:16px system-ui,sans-serif}ma
         f'<div class="card"><strong>{value}</strong><span>{label}</span></div>' for label, value in
         [('Connections', counts['connection']), ('Password attempts (redacted)', counts['password_auth']),
          ('Commands observed', counts['command']), ('Sessions refused (over cap)', counts['session_refused']),
-         ('Skipped malformed lines', skipped)]) + '</div><div class="grid">' + table(ips, 'Connection sources') + table(usernames, 'Usernames tried') + table(commands, 'Command names') + '''</div><section><h2>''' + sessions_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>Session</th><th>Client IP</th><th>First seen (UTC)</th><th>Duration</th><th>Attempts</th><th>Commands</th><th>Usernames tried</th><th>Ended by</th></tr></thead><tbody>''' + (sessions_html or '<tr><td colspan=8>No sessions yet.</td></tr>') + '''</tbody></table></div></section><section><h2>''' + latest_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>UTC time</th><th>Event</th><th>Session</th><th>Client IP</th><th>Username</th><th>Command name</th></tr></thead><tbody>''' + (timeline or '<tr><td colspan=6>No events yet. Run a local test session first.</td></tr>') + '''</tbody></table></div></section><footer>Private local report. Passwords and command arguments are excluded. No external scripts, fonts or tracking.</footer></main></html>'''
+         ('Skipped malformed lines', skipped)]) + '</div><div class="grid">' + table(ips, 'Connection sources') + table(usernames, 'Usernames tried') + table(commands, 'Command names') + '''</div><section><h2>''' + sessions_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>Session</th><th>Client IP</th><th>First seen (UTC)</th><th>Duration</th><th>Attempts</th><th>Commands</th><th>Usernames tried</th><th>Ended by</th></tr></thead><tbody>''' + (sessions_html or '<tr><td colspan=8>No sessions yet.</td></tr>') + '''</tbody></table></div></section><section><h2>''' + latest_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>UTC time</th><th>Event</th><th>Session</th><th>Client IP</th><th>Username</th><th>Command name</th></tr></thead><tbody>''' + (timeline or '<tr><td colspan=6>No events yet. Run a local test session first.</td></tr>') + '''</tbody></table></div></section><footer>''' + provenance + '''Private local report. Passwords and command arguments are excluded. No external scripts, fonts or tracking.</footer></main></html>'''
 
 
 def main(argv=None):
@@ -221,6 +223,7 @@ def main(argv=None):
         until = parse_since(args.until) if args.until else None
         if since is not None and until is not None and since > until:
             raise ValueError('--since must not be after --until')
+        rotated = len(rotated_paths(args.log))
         records, skipped = read_events(args.log)
         undated = undated_events(records, since, until)
         records = filter_records(records, since, args.session, until)
@@ -229,10 +232,10 @@ def main(argv=None):
             raise ValueError('output must differ from input log')
         fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as output:
-            output.write(render_report(records, skipped, since, until, args.session, undated))
+            source = str(args.log) + (f' and {rotated} rotated log file(s)' if rotated else '')
+            output.write(render_report(records, skipped, since, until, args.session, undated, source))
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot build report: {exc}\n')
-    rotated = len(rotated_paths(args.log))
     print(f'Report saved to {args.output}; {len(records)} events, {skipped} malformed lines skipped'
           + (f' ({undated} undated event(s) left out by the time filter)' if undated else '')
           + (f' (includes {rotated} rotated log file(s))' if rotated else '') + '. Keep it private.')
