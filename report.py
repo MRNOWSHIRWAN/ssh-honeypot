@@ -132,7 +132,9 @@ def summarize_sessions(records, limit=50):
         if row['timestamp_utc']:
             entry['first'] = min(entry['first'] or row['timestamp_utc'], row['timestamp_utc'])
             entry['last'] = max(entry['last'] or row['timestamp_utc'], row['timestamp_utc'])
-        if row['event'] == 'connection' and not entry['client_ip']:
+        # Take the source from whichever event carries it first. A refused session never logs a
+        # connection event, and its row was showing an empty client IP even though the log has one.
+        if not entry['client_ip'] and row['client_ip']:
             entry['client_ip'] = row['client_ip']
         if row['event'] == 'password_auth':
             entry['attempts'] += 1
