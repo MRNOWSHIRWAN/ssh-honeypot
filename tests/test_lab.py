@@ -273,6 +273,21 @@ class LabTests(unittest.TestCase):
             self.assertEqual([row['session_id'] for row in records], ['oldest1', 'middle2', 'newest3'])
             self.assertEqual(skipped, 1)
 
+    def test_refused_sessions_keep_their_client_ip(self):
+        # A refused session logs only session_refused, so the IP has to come from that row;
+        # the Sessions table used to show an empty Client IP for it.
+        records = [
+            {'timestamp_utc': '2026-10-20T01:02:48+00:00', 'session_id': 'refused1', 'client_ip': '203.0.113.7',
+             'event': 'session_refused', 'username': '', 'command_name': ''},
+            {'timestamp_utc': '2026-10-20T01:03:00+00:00', 'session_id': 'refused1', 'client_ip': '203.0.113.7',
+             'event': 'command', 'username': '', 'command_name': 'pwd'},
+        ]
+        rows, total = report.summarize_sessions(records)
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0]['client_ip'], '203.0.113.7')
+        self.assertEqual(rows[0]['ended_by'], 'refused (max sessions)')
+        self.assertIn('<td>refused1</td><td>203.0.113.7</td>', report.render_report(records))
+
     def test_report_names_the_log_files_it_was_built_from(self):
         # The saved report outlives the terminal message, so it has to carry its own provenance.
         with tempfile.TemporaryDirectory() as folder:
