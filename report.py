@@ -46,6 +46,10 @@ def read_events(path):
                     row = {key: str(record.get(key, ''))[:256] for key in fields}
                     # One canonical form keeps string ordering (first/last, duration) correct.
                     row['timestamp_utc'] = normalize_stamp(row['timestamp_utc'])
+                    # Keep which file the event came from: after a rotation the report has to say
+                    # how much history each file contributed, and a session that straddled a
+                    # rotation otherwise looks like it came from nowhere.
+                    row['source'] = source.name
                     records.append(row)
                 except (ValueError, TypeError):
                     skipped += 1
@@ -128,7 +132,10 @@ def summarize_sessions(records, limit=50):
         if entry is None:
             entry = sessions[session] = {'session_id': session, 'client_ip': '',
                                          'first': row['timestamp_utc'], 'last': row['timestamp_utc'],
-                                         'attempts': 0, 'commands': 0, 'usernames': [], 'ended_by': ''}
+                                         'attempts': 0, 'commands': 0, 'usernames': [], 'ended_by': '',
+                                         'files': []}
+        if row.get('source') and row['source'] not in entry['files']:
+            entry['files'].append(row['source'])
         if row['timestamp_utc']:
             entry['first'] = min(entry['first'] or row['timestamp_utc'], row['timestamp_utc'])
             entry['last'] = max(entry['last'] or row['timestamp_utc'], row['timestamp_utc'])
@@ -174,13 +181,19 @@ def render_report(records, skipped=0, since=None, until=None, session=None, unda
         # Name the cutoff so a long tail cannot vanish without a trace.
         caption = f'{heading} (top 20 of {len(counter)})' if len(counter) > 20 else heading
         return f'<section><h2>{caption}</h2><table><thead><tr><th>Name</th><th>Count</th></tr></thead><tbody>{rows or "<tr><td colspan=2>No events</td></tr>"}</tbody></table></section>'
+    # Events per file, in the order the files were read (oldest first). One file has nothing to
+    # compare, so the extra column and the per-file breakdown only appear once rotation is in play.
+    files = Counter(row['source'] for row in records if row.get('source'))
+    multi_file = len(files) > 1
+    session_columns = 9 if multi_file else 8
     session_rows, session_total = summarize_sessions(records)
     sessions_html = ''.join(
         '<tr>' + ''.join(f'<td>{esc(value)}</td>' for value in (
             entry['session_id'], entry['client_ip'], entry['first'],
             format_duration(entry['first'], entry['last']), entry['attempts'], entry['commands'],
             ', '.join(entry['usernames'][:3]) + (f' +{len(entry["usernames"]) - 3} more' if len(entry['usernames']) > 3 else ''),
-            entry['ended_by'] or '-')) + '</tr>' for entry in session_rows)
+            entry['ended_by'] or '-') + ((', '.join(entry.get('files') or []) or '-',) if multi_file else ())) + '</tr>'
+        for entry in session_rows)
     sessions_heading = (f'Sessions (showing {len(session_rows)} of {session_total})'
                         if session_total > len(session_rows) else 'Sessions')
     timeline = ''.join('<tr>' + ''.join(f'<td>{esc(row[key])}</td>' for key in
@@ -197,8 +210,18 @@ def render_report(records, skipped=0, since=None, until=None, session=None, unda
     # A filtered report must not hide the rows it had to skip, or its counts read as complete.
     if undated:
         filters_html += f'<p>{undated} event(s) are not shown because their timestamp could not be read.</p>'
-    # Name the files behind the numbers: the saved report outlives the terminal message that said so.
-    provenance = f'Built from {esc(source)}. ' if source else ''
+    # Name the files behind the numbers, and how much each contributed: the saved report outlives
+    # the terminal message that said so, and after a rotation "how far back does this go" is a
+    # question the reader has to be able to answer from the page itself.
+    if source and multi_file:
+        listed = ', '.join(f'{esc(name)} ({count} event' + ('' if count == 1 else 's') + ')'
+                           for name, count in files.items())
+        provenance = f'Built from {len(files)} log files, oldest first: {listed}. '
+    elif source:
+        shown = next(iter(files.values()), 0)
+        provenance = f'Built from {esc(source)}' + (f' ({shown} event' + ('' if shown == 1 else 's') + ')' if shown else '') + '. '
+    else:
+        provenance = ''
     # Say how much history the capped timeline leaves out instead of implying 100 rows is everything.
     latest_heading = ('Latest events' if len(records) <= 100
                       else f'Latest events (showing 100 of {len(records)})')
@@ -209,7 +232,7 @@ body{margin:0;background:#101827;color:#e5edf7;font:16px system-ui,sans-serif}ma
         f'<div class="card"><strong>{value}</strong><span>{label}</span></div>' for label, value in
         [('Connections', counts['connection']), ('Password attempts (redacted)', counts['password_auth']),
          ('Commands observed', counts['command']), ('Sessions refused (over cap)', counts['session_refused']),
-         ('Skipped malformed lines', skipped)]) + '</div><div class="grid">' + table(ips, 'Connection sources') + table(usernames, 'Usernames tried') + table(commands, 'Command names') + '''</div><section><h2>''' + sessions_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>Session</th><th>Client IP</th><th>First seen (UTC)</th><th>Duration</th><th>Attempts</th><th>Commands</th><th>Usernames tried</th><th>Ended by</th></tr></thead><tbody>''' + (sessions_html or '<tr><td colspan=8>No sessions yet.</td></tr>') + '''</tbody></table></div></section><section><h2>''' + latest_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>UTC time</th><th>Event</th><th>Session</th><th>Client IP</th><th>Username</th><th>Command name</th></tr></thead><tbody>''' + (timeline or '<tr><td colspan=6>No events yet. Run a local test session first.</td></tr>') + '''</tbody></table></div></section><footer>''' + provenance + '''Private local report. Passwords and command arguments are excluded. No external scripts, fonts or tracking.</footer></main></html>'''
+         ('Skipped malformed lines', skipped)]) + '</div><div class="grid">' + table(ips, 'Connection sources') + table(usernames, 'Usernames tried') + table(commands, 'Command names') + '''</div><section><h2>''' + sessions_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>Session</th><th>Client IP</th><th>First seen (UTC)</th><th>Duration</th><th>Attempts</th><th>Commands</th><th>Usernames tried</th><th>Ended by</th>''' + ('<th>Log files</th>' if multi_file else '') + '''</tr></thead><tbody>''' + (sessions_html or f'<tr><td colspan={session_columns}>No sessions yet.</td></tr>') + '''</tbody></table></div></section><section><h2>''' + latest_heading + '''</h2><div class="scroll"><table class="timeline"><thead><tr><th>UTC time</th><th>Event</th><th>Session</th><th>Client IP</th><th>Username</th><th>Command name</th></tr></thead><tbody>''' + (timeline or '<tr><td colspan=6>No events yet. Run a local test session first.</td></tr>') + '''</tbody></table></div></section><footer>''' + provenance + '''Private local report. Passwords and command arguments are excluded. No external scripts, fonts or tracking.</footer></main></html>'''
 
 
 def main(argv=None):
@@ -234,8 +257,7 @@ def main(argv=None):
             raise ValueError('output must differ from input log')
         fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as output:
-            source = str(args.log) + (f' and {rotated} rotated log file(s)' if rotated else '')
-            output.write(render_report(records, skipped, since, until, args.session, undated, source))
+            output.write(render_report(records, skipped, since, until, args.session, undated, str(args.log)))
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot build report: {exc}\n')
     print(f'Report saved to {args.output}; {len(records)} events, {skipped} malformed lines skipped'
