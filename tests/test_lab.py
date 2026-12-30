@@ -298,18 +298,50 @@ class LabTests(unittest.TestCase):
                  'session_id': 'only1', 'client_ip': '127.0.0.1'}) + '\n')
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(report.main(['--log', str(log), '--output', str(out)]), 0)
-            self.assertIn(f'Built from {log}.', out.read_text())
-            self.assertNotIn('rotated log file', out.read_text())
+            self.assertIn(f'Built from {log} (1 event).', out.read_text())
+            self.assertNotIn('log files, oldest first', out.read_text())
             (Path(folder) / 'events.jsonl.1').write_text(json.dumps(
                 {'timestamp_utc': '2026-12-18T10:00:00+00:00', 'event': 'connection',
                  'session_id': 'older1', 'client_ip': '127.0.0.1'}) + '\n')
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(report.main(['--log', str(log), '--output', str(out)]), 0)
-            self.assertIn(f'Built from {log} and 1 rotated log file(s).', out.read_text())
+            self.assertIn(f'Built from 2 log files, oldest first: events.jsonl.1 (1 event), events.jsonl (1 event).',
+                          out.read_text())
             # A path is page text, so it is escaped like any other.
             escaped = report.render_report([], 0, source='<script>alert(1)</script>')
             self.assertIn('Built from &lt;script&gt;alert(1)&lt;/script&gt;.', escaped)
             self.assertNotIn('<script>alert(1)', escaped)
+
+    def test_report_labels_each_event_with_its_log_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            (Path(folder) / 'events.jsonl.1').write_text(
+                json.dumps({'timestamp_utc': '2026-10-02T00:00:00+00:00', 'event': 'connection',
+                            'session_id': 'span1', 'client_ip': '127.0.0.1'}) + '\n' + 'not-json\n')
+            log.write_text(json.dumps({'timestamp_utc': '2026-10-03T00:00:00+00:00', 'event': 'disconnect',
+                                       'session_id': 'span1', 'client_ip': '127.0.0.1'}) + '\n')
+            records, skipped = report.read_events(log)
+            self.assertEqual([row['source'] for row in records], ['events.jsonl.1', 'events.jsonl'])
+            self.assertEqual(skipped, 1)  # a malformed line never gets credited to a file
+            page = report.render_report(records, skipped, source=str(log))
+            self.assertIn('<th>Log files</th>', page)
+            # One session that straddled the rotation names both files, so its row can be found again.
+            self.assertIn('<td>span1</td><td>127.0.0.1</td>', page)
+            self.assertIn('<td>events.jsonl.1, events.jsonl</td>', page)
+
+    def test_single_log_report_has_no_log_file_column(self):
+        # With one file the column would repeat the footer on every row.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            log.write_text('\n'.join(json.dumps(record) for record in (
+                {'timestamp_utc': '2026-10-03T00:00:00+00:00', 'event': 'connection',
+                 'session_id': 'only1', 'client_ip': '127.0.0.1'},
+                {'timestamp_utc': '2026-10-03T00:00:05+00:00', 'event': 'disconnect',
+                 'session_id': 'only1', 'client_ip': '127.0.0.1'})) + '\n')
+            records, skipped = report.read_events(log)
+            page = report.render_report(records, skipped, source=str(log))
+            self.assertNotIn('<th>Log files</th>', page)
+            self.assertIn(f'Built from {log} (2 events).', page)
 
     def test_report_reads_rotated_logs_when_the_current_log_is_absent(self):
         # A manual rotation (mv events.jsonl events.jsonl.1) leaves no current log until new
