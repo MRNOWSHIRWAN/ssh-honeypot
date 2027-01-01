@@ -368,6 +368,36 @@ class LabTests(unittest.TestCase):
             self.assertIn('no log to read', stderr.getvalue())
             self.assertFalse(out.exists())
 
+    def test_report_names_the_output_when_it_cannot_write(self):
+        # The report itself built fine, so blaming the logs sends the reader looking for a
+        # problem in the data that is not there.
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            log.write_text(json.dumps({'timestamp_utc': '2026-12-30T10:00:00+00:00', 'event': 'connection',
+                                       'session_id': 's1', 'client_ip': '127.0.0.1'}) + '\n')
+            out = Path(folder) / 'missing-folder' / 'report.html'
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                report.main(['--log', str(log), '--output', str(out)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn(f'Cannot write report to {out}', stderr.getvalue())
+            self.assertNotIn('Cannot build report', stderr.getvalue())
+            self.assertFalse(out.exists())
+            # Pointing the output at the input log is refused, and the log is left alone.
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                report.main(['--log', str(log), '--output', str(log)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn('output must differ from the input log', stderr.getvalue())
+            self.assertIn('Cannot write report', stderr.getvalue())
+            self.assertTrue(log.read_text().startswith('{'))
+            # A log problem still names the log.
+            stderr = io.StringIO()
+            with redirect_stderr(stderr), self.assertRaises(SystemExit):
+                report.main(['--log', str(Path(folder) / 'missing.jsonl'),
+                             '--output', str(Path(folder) / 'r.html')])
+            self.assertIn('Cannot build report', stderr.getvalue())
+
     def test_report_combined_size_limit_counts_rotated_files(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'events.jsonl'

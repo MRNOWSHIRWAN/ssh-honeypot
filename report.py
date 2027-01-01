@@ -252,14 +252,20 @@ def main(argv=None):
         records, skipped = read_events(args.log)
         undated = undated_events(records, since, until)
         records = filter_records(records, since, args.session, until)
-        # Do not overwrite the input log with report HTML.
-        if args.output.resolve() == args.log.resolve():
-            raise ValueError('output must differ from input log')
-        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as output:
-            output.write(render_report(records, skipped, since, until, args.session, undated, str(args.log)))
+        page = render_report(records, skipped, since, until, args.session, undated, str(args.log))
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot build report: {exc}\n')
+    # Do not overwrite the input log with report HTML.
+    if args.output.resolve() == args.log.resolve():
+        parser.exit(2, 'Cannot write report: output must differ from the input log\n')
+    try:
+        fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            output.write(page)
+    except OSError as exc:
+        # The report itself was built, so name the file that could not be written; blaming the
+        # logs sends the reader looking for a problem in the data that is not there.
+        parser.exit(2, f'Cannot write report to {args.output}: {exc}\n')
     print(f'Report saved to {args.output}; {len(records)} events, {skipped} malformed lines skipped'
           + (f' ({undated} undated event(s) left out by the time filter)' if undated else '')
           + (f' (includes {rotated} rotated log file(s))' if rotated else '') + '. Keep it private.')
